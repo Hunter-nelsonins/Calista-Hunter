@@ -628,3 +628,25 @@ body.read-together .rt-only { display: block; }
 body.read-together .reading-text { font-size: 1.55rem; line-height: 1.95; }
 body.read-together .looking-back p, body.read-together .prayer-soft li, body.read-together .looking-back li { font-size: 1.25rem; line-height: 1.8; }
 @media (max-width: 680px) { body.read-together .reading-text { font-size: 1.35rem; } .reading-card { padding: 1.2rem 1.15rem; } }
+
+/* ---- Shared photo album ---- */
+.album-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin: 1.4rem 0 0.6rem; }
+.album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 0.6rem; }
+.album-item { position: relative; background: var(--paper-dim); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.album-item button.album-open { display: block; width: 100%; padding: 0; margin: 0; border: 0; background: none; cursor: zoom-in; }
+.album-item img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; }
+.album-meta { display: flex; align-items: center; gap: 0.35rem; padding: 0.35rem 0.45rem; font-size: 0.72rem; color: var(--ink-soft); }
+.album-meta .album-remove { margin-left: auto; font-size: 0.7rem; padding: 0.1rem 0.4rem; background: transparent; color: #A6432F; border: 1px solid transparent; }
+.album-meta .album-remove:hover { border-color: #A6432F; }
+.album-progress { font-size: 0.85rem; color: var(--ink-soft); margin: 0.5rem 0 0; }
+.lightbox { position: fixed; inset: 0; background: rgba(20, 20, 16, 0.92); z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 1rem; }
+.lightbox img { max-width: 100%; max-height: 82vh; object-fit: contain; border-radius: var(--radius); }
+.lightbox .lightbox-cap { color: #EFEAD9; font-size: 0.9rem; margin-top: 0.75rem; text-align: center; }
+.lightbox .lightbox-close { position: absolute; top: 0.75rem; right: 0.75rem; background: rgba(239, 234, 217, 0.15); color: #EFEAD9; font-size: 1rem; padding: 0.4rem 0.8rem; }
+.tl-album { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 0.4rem; margin: 0.6rem 0 0.4rem; }
+.tl-album img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; border-radius: var(--radius); border: 1px solid var(--line); display: block; }
+
+.album-meta span { flex: 1; min-width: 0; line-height: 1.25; }
+.album-meta .avatar, .album-meta .avatar-fallback { flex: none; }
+.album-meta { flex-wrap: wrap; }
+.album-meta .album-remove { flex-basis: 100%; text-align: left; margin-left: 0; padding: 0.1rem 0; }

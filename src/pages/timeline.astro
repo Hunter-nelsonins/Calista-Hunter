@@ -15,7 +15,7 @@ import Layout from '../layouts/Layout.astro';
   <script type="module">
     import { supabase } from '../lib/supabase.js';
     import { buildProfileMap, avatarHtml } from '../lib/avatars.js';
-    import { getDayPhotoUrl } from '../lib/dayPhotos.js';
+    import { getDayPhotoUrl, listAllAlbumPhotos } from '../lib/dayPhotos.js';
     import { parseScriptureRef } from '../lib/bible.js';
 
     const { data: { session } } = await supabase.auth.getSession();
@@ -26,12 +26,15 @@ import Layout from '../layouts/Layout.astro';
     const fmt = iso => new Date(iso).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 
     const root = document.getElementById('timeline-root');
-    const [weeksRes, daysRes, answersRes, profilesRes] = await Promise.all([
+    const [weeksRes, daysRes, answersRes, profilesRes, albumRes] = await Promise.all([
       supabase.from('devotionals').select('*').order('week_start', { ascending: true }),
       supabase.from('devotional_days').select('*'),
       supabase.from('devotional_answers').select('*'),     // the database only returns what this person may see
       supabase.from('profiles').select('id, display_name, avatar_url').order('display_name'),
+      listAllAlbumPhotos(),                                  // shared album photos (empty until the album update exists)
     ]);
+    const albumByDay = new Map();
+    for (const p of albumRes.photos) (albumByDay.get(p.day_id) || albumByDay.set(p.day_id, []).get(p.day_id)).push(p);
     const weeks = weeksRes.data || [];
     const days = (daysRes.data || []).filter(d => d.devotional_id);
     const answersAvailable = !answersRes.error;
@@ -52,8 +55,9 @@ import Layout from '../layouts/Layout.astro';
       if (complete) {
         const when = dayAnswers.map(a => a.submitted_at).sort().pop();     // the later of the two submissions
         entries.push({ kind: 'complete', day, when, answers: dayAnswers });
-      } else if (day.photo_url) {
-        entries.push({ kind: 'photo', day, when: day.photo_uploaded_at, answers: [] });  // photo-only memory, real upload date
+      } else if (day.photo_url || albumByDay.has(day.id)) {
+        // photo-only memory, dated by the real upload date (the main photo's, or the earliest album photo's)
+        entries.push({ kind: 'photo', day, when: day.photo_uploaded_at || albumByDay.get(day.id)?.[0]?.created_at, answers: [] });
       }
     }
 
@@ -63,6 +67,9 @@ import Layout from '../layouts/Layout.astro';
       const week = weekById.get(day.devotional_id);
       const ref = day.scripture_ref ? parseScriptureRef(day.scripture_ref).reference : '';
       const photoUrl = day.photo_url ? await getDayPhotoUrl(day.photo_url) : null;
+      const albumPhotos = albumByDay.get(day.id) || [];
+      const albumUrls = await Promise.all(albumPhotos.map(p => getDayPhotoUrl(p.storage_path)));
+      const albumHtml = albumPhotos.length ? `<div class="tl-album">${albumPhotos.map((p, i) => albumUrls[i] ? `<a href="${albumUrls[i]}" target="_blank" rel="noopener"><img src="${albumUrls[i]}" alt="Photo added by ${esc(profileMap[p.uploaded_by]?.display_name || 'someone')}" loading="lazy" /></a>` : '').join('')}</div>` : '';
       const label = e.kind === 'complete'
         ? `${esc(fmt(e.when))}`
         : `${e.when ? esc(fmt(e.when)) : 'Date unknown'} &middot; <span class="badge">Photo memory</span>`;
@@ -85,6 +92,7 @@ import Layout from '../layouts/Layout.astro';
             ${ref ? `<p class="scripture-ref" style="margin:0.2rem 0 0;">${esc(ref)}</p>` : ''}
             ${photoUrl ? `<img class="tl-photo" src="${photoUrl}" alt="Our photo from ${esc(day.title)}" loading="lazy" />` : ''}
             ${day.photo_caption ? `<p class="tl-caption">${esc(day.photo_caption)}</p>` : ''}
+            ${albumHtml}
             ${answerCols}
             ${day.shared_memory ? `<p class="tl-memory">${esc(day.shared_memory)}</p>` : ''}
             <p style="margin:1.1rem 0 0;"><a class="btn btn-small btn-secondary" href="/devotionals/${esc(day.devotional_id)}/day/${esc(day.day_number)}">Revisit this devotional &rarr;</a></p>

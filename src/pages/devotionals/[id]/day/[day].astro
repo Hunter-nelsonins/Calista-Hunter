@@ -7,7 +7,7 @@ import Layout from '../../../../layouts/Layout.astro';
   <script type="module">
     import { supabase } from '../../../../lib/supabase.js';
     import { buildProfileMap, avatarHtml } from '../../../../lib/avatars.js';
-    import { getDayPhotoUrl, setDayPhoto, removeDayPhoto, saveDayMemory } from '../../../../lib/dayPhotos.js';
+    import { getDayPhotoUrl, setDayPhoto, removeDayPhoto, saveDayMemory, listAlbumPhotos, addAlbumPhotos, hideAlbumPhoto, MAX_PHOTOS_PER_BATCH } from '../../../../lib/dayPhotos.js';
     import { getPassage, parseScriptureRef } from '../../../../lib/bible.js';
     import { loadDayAnswers, saveDraft, submitAnswer, editSubmitted, readLocalDraft, writeLocalDraft, clearLocalDraft } from '../../../../lib/answers.js';
 
@@ -340,11 +340,25 @@ import Layout from '../../../../layouts/Layout.astro';
         });
       }
 
+      let album = await listAlbumPhotos(day.id);   // { available, photos } (available=false until the album update exists)
       await renderDayPhoto(day);
 
-      // ---------------- Photo (existing feature) + optional caption / shared memory (new) ----------------
+      // ---------------- Photos: the day's main photo (existing) + a shared album for any number of extra photos ----------------
+      function openLightbox(url, caption) {
+        const box = document.createElement('div');
+        box.className = 'lightbox'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Photo');
+        box.innerHTML = '<button type="button" class="lightbox-close">Close</button><img alt="" /><div class="lightbox-cap"></div>';
+        box.querySelector('img').src = url; box.querySelector('.lightbox-cap').textContent = caption || '';
+        const close = () => { box.remove(); document.removeEventListener('keydown', onKey); };
+        const onKey = (e) => { if (e.key === 'Escape') close(); };
+        box.addEventListener('click', (e) => { if (e.target === box || e.target.classList.contains('lightbox-close')) close(); });
+        document.addEventListener('keydown', onKey); document.body.appendChild(box);
+      }
+
       async function renderDayPhoto(day) {
         const body = document.getElementById('day-photo-body');
+        const albumOn = album.available;
+        const accept = 'image/*,.heic,.heif';
 
         const memoryHtml = hasNewColumns ? `
           <div class="caption-row">
@@ -354,6 +368,24 @@ import Layout from '../../../../layouts/Layout.astro';
             <textarea id="shared-memory" rows="3" maxlength="3000" placeholder="Anything you want to remember about this day together">${esc(day.shared_memory || '')}</textarea>
             <div class="answer-actions"><button type="button" id="save-memory-btn" class="btn-small btn-secondary">Save memory</button><span id="memory-msg" class="inline-msg" role="status"></span></div>
           </div>` : '';
+
+        // album thumbnails (signed links, oldest first)
+        const albumUrls = albumOn ? await Promise.all(album.photos.map(p => getDayPhotoUrl(p.storage_path))) : [];
+        const albumItems = album.photos.map((p, i) => {
+          const who = profileMap[p.uploaded_by];
+          const whoName = esc(who?.display_name || 'someone');
+          const when = new Date(p.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+          return albumUrls[i] ? `<div class="album-item" data-id="${esc(p.id)}">
+            <button type="button" class="album-open" data-i="${i}" aria-label="Open photo added by ${whoName}"><img src="${albumUrls[i]}" alt="Photo added by ${whoName}" loading="lazy" /></button>
+            <div class="album-meta">${avatarHtml(who, 16)}<span>${whoName}<br>${esc(when)}</span><button type="button" class="album-remove" data-id="${esc(p.id)}">Remove</button></div>
+          </div>` : '';
+        }).join('');
+        const albumHtml = albumOn ? `
+          <div class="album-head"><p class="eyebrow" style="margin:0;">More photos from today${album.photos.length ? ' (' + album.photos.length + ')' : ''}</p>
+            <button type="button" id="album-add-btn" class="btn-small">${day.photo_url ? 'Add more photos' : 'Add photos'}</button></div>
+          ${album.photos.length ? `<div class="album-grid">${albumItems}</div>` : `<p class="card-meta" style="margin:0;">Either of you can add as many as you like.</p>`}
+          <input type="file" id="album-photo-input" accept="${accept}" multiple style="display:none;" />
+          <p id="album-progress" class="album-progress" role="status"></p>` : '';
 
         if (day.photo_url) {
           const url = await getDayPhotoUrl(day.photo_url);
@@ -370,19 +402,21 @@ import Layout from '../../../../layouts/Layout.astro';
               <button type="button" id="replace-photo-btn" class="btn-small btn-secondary">Replace photo</button>
               <button type="button" id="remove-photo-btn" class="btn-small btn-danger">Remove</button>
             </div>
-            <input type="file" id="day-photo-input" accept="image/*,.heic,.heif" style="display:none;" />
+            <input type="file" id="day-photo-input" accept="${accept}" style="display:none;" />
             <p id="photo-msg" class="inline-msg error" role="alert"></p>
+            ${albumHtml}
             ${memoryHtml}
           `;
         } else {
           body.innerHTML = `
             <div class="empty-state">
               <p style="margin:0 0 0.4rem; font-family:var(--font-display); font-size:1.15rem; color:var(--ink);">Add a memory from today.</p>
-              <p style="margin:0 0 0.9rem;">Add a photo of the two of you going through today's devotional.</p>
-              <button type="button" id="add-photo-btn" class="btn-small">Add a photo</button>
+              <p style="margin:0 0 0.9rem;">Add a photo of the two of you going through today's devotional.${albumOn ? ' You can choose several at once.' : ''}</p>
+              <button type="button" id="add-photo-btn" class="btn-small">${albumOn ? 'Add photos' : 'Add a photo'}</button>
             </div>
-            <input type="file" id="day-photo-input" accept="image/*,.heic,.heif" style="display:none;" />
+            <input type="file" id="day-photo-input" accept="${accept}" ${albumOn ? 'multiple' : ''} style="display:none;" />
             <p id="photo-msg" class="inline-msg error" role="alert"></p>
+            ${albumOn && album.photos.length ? albumHtml : ''}
             ${memoryHtml}
           `;
         }
@@ -390,6 +424,7 @@ import Layout from '../../../../layouts/Layout.astro';
         const fileInput = document.getElementById('day-photo-input');
         const triggerBtn = document.getElementById('add-photo-btn') || document.getElementById('replace-photo-btn');
         const photoMsg = document.getElementById('photo-msg');
+        const progress = document.getElementById('album-progress');
         triggerBtn?.addEventListener('click', () => {
           if (triggerBtn.id === 'replace-photo-btn' && !confirm('Replace this photo? The current photo will stop showing here, but its file is kept safely in storage.')) return;
           fileInput.click();
@@ -404,22 +439,61 @@ import Layout from '../../../../layouts/Layout.astro';
           } catch (err) { photoMsg.textContent = `Could not remove the photo: ${err.message}`; }
         });
 
+        const report = (res, msgEl) => {
+          const parts = [];
+          if (res.failed.length) parts.push(`${res.failed.length} photo${res.failed.length > 1 ? 's' : ''} could not be added (${res.failed.map(f => f.name + ': ' + f.message).join('; ')})`);
+          if (res.skipped) parts.push(`only the first ${MAX_PHOTOS_PER_BATCH} were added; add the rest in another batch`);
+          if (msgEl) msgEl.textContent = parts.join('. ');
+        };
+
+        // main photo input: replace (single), or the first photo plus the rest into the album when the day has no main photo yet
         fileInput?.addEventListener('change', async () => {
-          const file = fileInput.files?.[0];
-          if (!file) return;
+          const files = Array.from(fileInput.files || []);
+          if (!files.length) return;
           photoMsg.textContent = '';
           if (triggerBtn) { triggerBtn.disabled = true; triggerBtn.textContent = 'Uploading…'; }
           try {
-            const { path, uploadedAt } = await setDayPhoto(day.id, me.id, file);
-            day.photo_url = path;
-            day.photo_uploaded_by = me.id;
-            day.photo_uploaded_at = uploadedAt;
-            renderDayPhoto(day);
+            const { path, uploadedAt } = await setDayPhoto(day.id, me.id, files[0]);
+            day.photo_url = path; day.photo_uploaded_by = me.id; day.photo_uploaded_at = uploadedAt;
+            if (files.length > 1 && album.available) {
+              const res = await addAlbumPhotos(day.id, me.id, files.slice(1));
+              album = await listAlbumPhotos(day.id);
+              await renderDayPhoto(day);
+              report(res, document.getElementById('photo-msg'));
+            } else {
+              await renderDayPhoto(day);
+            }
           } catch (err) {
             photoMsg.textContent = `Could not upload photo: ${err.message}`;
-            if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.textContent = day.photo_url ? 'Replace photo' : 'Add a photo'; }
+            if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.textContent = day.photo_url ? 'Replace photo' : (albumOn ? 'Add photos' : 'Add a photo'); }
           }
         });
+
+        // album input: any number of extra photos, from either of you
+        const albumInput = document.getElementById('album-photo-input');
+        const albumBtn = document.getElementById('album-add-btn');
+        albumBtn?.addEventListener('click', () => albumInput.click());
+        albumInput?.addEventListener('change', async () => {
+          const files = Array.from(albumInput.files || []);
+          if (!files.length) return;
+          albumBtn.disabled = true; photoMsg.textContent = '';
+          const total = Math.min(files.length, MAX_PHOTOS_PER_BATCH);
+          progress.textContent = `Uploading 1 of ${total}…`;
+          const res = await addAlbumPhotos(day.id, me.id, files, (done, all) => { progress.textContent = done < all ? `Uploading ${done + 1} of ${all}…` : ''; });
+          album = await listAlbumPhotos(day.id);
+          await renderDayPhoto(day);
+          report(res, document.getElementById('photo-msg'));
+        });
+
+        body.querySelectorAll('.album-open').forEach(btn => btn.addEventListener('click', () => {
+          const i = Number(btn.dataset.i); const p = album.photos[i];
+          openLightbox(albumUrls[i], `Added by ${profileMap[p.uploaded_by]?.display_name || 'someone'}`);
+        }));
+        body.querySelectorAll('.album-remove').forEach(btn => btn.addEventListener('click', async () => {
+          if (!confirm('Remove this photo from the album? The picture file itself is kept safely in storage.')) return;
+          try { await hideAlbumPhoto(btn.dataset.id); album = await listAlbumPhotos(day.id); await renderDayPhoto(day); }
+          catch (err) { photoMsg.textContent = `Could not remove the photo: ${err.message}`; }
+        }));
 
         document.getElementById('save-memory-btn')?.addEventListener('click', async () => {
           const msg = document.getElementById('memory-msg');
