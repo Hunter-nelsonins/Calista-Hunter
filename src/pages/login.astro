@@ -23,7 +23,15 @@ import Layout from '../layouts/Layout.astro';
   </p>
 
   <script type="module">
-    import { supabase } from '../lib/supabase.js';
+    import { supabase, storageKind } from '../lib/supabase.js';
+
+    const showError = (text) => { const el = document.getElementById('error-msg'); el.textContent = text; el.style.display = 'block'; };
+    // If the browser will not let this site remember anyone between pages, signing in can never stick.
+    // Say so plainly instead of sending the person around in circles.
+    const BLOCKED = 'This browser is blocking the site from remembering your sign-in, so you would be sent back here on every page. '
+      + 'Please open calistaandhunter.com directly in Safari or Chrome (not inside another app\'s built-in browser), '
+      + 'and turn off private/strict tracking protection for this site if it is on.';
+    if (storageKind === 'memory') showError(BLOCKED);
 
     const { data: { session } } = await supabase.auth.getSession();
     if (session) window.location.href = '/';
@@ -47,9 +55,9 @@ import Layout from '../layouts/Layout.astro';
       const password = document.getElementById('password').value;
       const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) {
-        const el = document.getElementById('error-msg');
-        el.textContent = error.message;
-        el.style.display = 'block';
+        showError(error.message);
+      } else if (storageKind === 'memory') {
+        showError(BLOCKED);
       } else {
         window.location.href = '/';
       }
