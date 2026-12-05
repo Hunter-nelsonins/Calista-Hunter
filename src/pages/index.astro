@@ -52,18 +52,12 @@ import Layout from '../layouts/Layout.astro';
     import { supabase } from '../lib/supabase.js';
     import { getVerseOfTheDay } from '../lib/bible.js';
     import { buildProfileMap, avatarHtml } from '../lib/avatars.js';
+    import { localDateStr, mondayOf, weekKey, addDays } from '../lib/week.js';
 
     function esc(s) {
       const div = document.createElement('div');
       div.textContent = s ?? '';
       return div.innerHTML;
-    }
-
-    function mondayOf(date) {
-      const d = new Date(date);
-      const day = d.getDay();
-      const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-      return new Date(d.setDate(diff)).toISOString().slice(0, 10);
     }
 
     // Date-driven devotional selection: prefer the devotional whose 7-day
@@ -107,7 +101,7 @@ import Layout from '../layouts/Layout.astro';
         document.getElementById('verse-ref').textContent = verse.reference;
       });
 
-      const todayStr = now.toISOString().slice(0, 10);
+      const todayStr = localDateStr(now);
       const [{ data: profiles }, { data: allDevotionals }] = await Promise.all([
         supabase.from('profiles').select('id, display_name, avatar_url'),
         supabase.from('devotionals').select('*'),
@@ -164,9 +158,10 @@ import Layout from '../layouts/Layout.astro';
       const checkinBody = document.getElementById('checkin-body');
       const [{ data: recentCheckins }, { data: weekCheckins }] = await Promise.all([
         supabase.from('checkins').select('*').order('created_at', { ascending: false }).limit(1),
-        supabase.from('checkins').select('submitted_by').eq('week_start', weekStart),
+        // a day either side, to include older check-ins that were saved a day off
+        supabase.from('checkins').select('submitted_by, week_start').gte('week_start', addDays(weekStart, -1)).lte('week_start', addDays(weekStart, 5)),
       ]);
-      const submittedIds = new Set((weekCheckins || []).map(c => c.submitted_by));
+      const submittedIds = new Set((weekCheckins || []).filter(c => weekKey(c.week_start) === weekStart).map(c => c.submitted_by));
       const completionHtml = (profiles || []).map(p => `
         <span class="checkin-pill ${submittedIds.has(p.id) ? 'done' : ''}">${avatarHtml(profileMap[p.id], 18)} ${esc(p.display_name)}</span>
       `).join('');

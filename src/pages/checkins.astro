@@ -3,10 +3,14 @@ import Layout from '../layouts/Layout.astro';
 ---
 <Layout title="Weekly Check In | Walk Together">
   <p class="eyebrow">Weekly check in</p>
-  <h1>How's it going this week?</h1>
+  <h1 id="page-title">How's it going this week?</h1>
   <p class="home-subtitle" id="status-line"></p>
 
   <form id="checkin-form" class="card" style="display:flex; flex-direction:column; gap:1.25rem; margin:1.5rem 0 2.5rem;">
+    <div class="form-row">
+      <label for="week-select" style="font-size:0.9rem; color:var(--ink-soft); font-weight:700;">Which week?</label>
+      <select id="week-select"></select>
+    </div>
     <div>
       <label style="font-size:0.9rem; color:var(--ink-soft); font-weight:700;">Three things you're thankful for this week</label>
       <div style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.5rem;">
@@ -15,7 +19,7 @@ import Layout from '../layouts/Layout.astro';
         <input type="text" id="gratitude-3" placeholder="Three&hellip;" required />
       </div>
       <p style="font-size:0.8rem; color:var(--ink-soft); margin:0.5rem 0 0;">
-        These stay just between the two of you, and only appear once you've both checked in this week.
+        These stay just between the two of you, and only appear once you've both checked in for that week. You can answer on different days, and edit any week later.
       </p>
     </div>
     <div>
@@ -31,6 +35,7 @@ import Layout from '../layouts/Layout.astro';
       <textarea id="needs" rows="2"></textarea>
     </div>
     <button type="submit" id="submit-btn">Submit check in</button>
+    <p id="save-msg" class="inline-msg" role="status"></p>
   </form>
 
   <h2 style="font-size:1.1rem;">Weekly reviews</h2>
@@ -39,6 +44,7 @@ import Layout from '../layouts/Layout.astro';
   <script type="module">
     import { supabase } from '../lib/supabase.js';
     import { buildProfileMap, avatarHtml } from '../lib/avatars.js';
+    import { mondayOf, weekKey, addDays } from '../lib/week.js';
 
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) window.location.href = '/login';
@@ -49,13 +55,6 @@ import Layout from '../layouts/Layout.astro';
       const div = document.createElement('div');
       div.textContent = s ?? '';
       return div.innerHTML;
-    }
-
-    function mondayOf(date) {
-      const d = new Date(date);
-      const day = d.getDay();
-      const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-      return new Date(d.setDate(diff)).toISOString().slice(0, 10);
     }
 
     function weekRangeLabel(weekStart) {
@@ -69,26 +68,90 @@ import Layout from '../layouts/Layout.astro';
     const profileMap = await buildProfileMap(profilesData);
     const totalPeople = (profilesData || []).length;
 
-    let myCurrentCheckin = null;
+    // form field id -> database column
+    const FIELDS = {
+      'gratitude-1': 'gratitude_1', 'gratitude-2': 'gratitude_2', 'gratitude-3': 'gratitude_3',
+      walk: 'walk_with_god', relationship: 'relationship_note', needs: 'prayer_needs',
+    };
+    const form = document.getElementById('checkin-form');
+    const weekSelect = document.getElementById('week-select');
+    const submitBtn = document.getElementById('submit-btn');
 
-    async function loadForm() {
-      const { data } = await supabase
-        .from('checkins')
-        .select('*')
-        .eq('submitted_by', currentUserId)
-        .eq('week_start', nowWeekStart)
-        .maybeSingle();
-      myCurrentCheckin = data || null;
-      if (data) {
-        document.getElementById('gratitude-1').value = data.gratitude_1 || '';
-        document.getElementById('gratitude-2').value = data.gratitude_2 || '';
-        document.getElementById('gratitude-3').value = data.gratitude_3 || '';
-        document.getElementById('walk').value = data.walk_with_god || '';
-        document.getElementById('relationship').value = data.relationship_note || '';
-        document.getElementById('needs').value = data.prayer_needs || '';
-        document.getElementById('submit-btn').textContent = 'Update this week\'s check in';
-      }
+    let weeks = new Map(); // Monday -> Map(person id -> { latest, earlier: [] })
+    let selectedWeek = nowWeekStart;
+    let dirty = false;
+    form.addEventListener('input', (e) => { if (e.target !== weekSelect) dirty = true; });
+
+    function say(text, kind) {
+      const el = document.getElementById('save-msg');
+      el.className = 'inline-msg ' + (kind || '');
+      el.textContent = text;
     }
+
+    // Reads every check-in and groups it by week. If one person has more than one row in a week,
+    // the newest is the one shown and edited; older ones are kept and listed underneath.
+    async function fetchWeeks() {
+      const { data, error } = await supabase.from('checkins').select('*').order('created_at', { ascending: true });
+      if (error) return false;
+      const next = new Map();
+      (data || []).forEach(c => {
+        const key = weekKey(c.week_start);
+        if (!next.has(key)) next.set(key, new Map());
+        const people = next.get(key);
+        const prev = people.get(c.submitted_by);
+        people.set(c.submitted_by, { latest: c, earlier: prev ? [...prev.earlier, prev.latest] : [] });
+      });
+      weeks = next;
+      return true;
+    }
+
+    const myEntry = ws => weeks.get(ws)?.get(currentUserId)?.latest || null;
+    const isComplete = ws => totalPeople > 0 && (weeks.get(ws)?.size || 0) >= totalPeople;
+
+    // This week, plus every week back to the first check-in (at least the last 8).
+    function selectableWeeks() {
+      const oldest = [addDays(nowWeekStart, -7 * 8), ...weeks.keys()].sort()[0];
+      const list = [];
+      for (let ws = nowWeekStart; ws >= oldest; ws = addDays(ws, -7)) list.push(ws);
+      return list;
+    }
+
+    function weekStatus(ws) {
+      if (isComplete(ws)) return 'both answered';
+      if (myEntry(ws)) return 'you answered';
+      if (weeks.get(ws)?.size) return 'waiting on you';
+      return 'not answered';
+    }
+
+    function renderWeekOptions() {
+      weekSelect.innerHTML = selectableWeeks().map(ws =>
+        `<option value="${ws}">${esc(weekRangeLabel(ws).replace('Week of ', ''))}${ws === nowWeekStart ? ' (this week)' : ''}: ${weekStatus(ws)}</option>`).join('');
+      weekSelect.value = selectedWeek;
+    }
+
+    function fillForm() {
+      const mine = myEntry(selectedWeek);
+      Object.entries(FIELDS).forEach(([id, col]) => { document.getElementById(id).value = mine?.[col] || ''; });
+      const current = selectedWeek === nowWeekStart;
+      document.getElementById('page-title').textContent = current ? "How's it going this week?" : `${weekRangeLabel(selectedWeek)} check in`;
+      submitBtn.textContent = mine ? 'Save changes' : 'Submit check in';
+      dirty = false;
+    }
+
+    function selectWeek(ws) {
+      if (ws === selectedWeek) return true;
+      if (dirty && !confirm('You have unsaved changes for this week. Switch weeks and discard them?')) {
+        weekSelect.value = selectedWeek;
+        return false;
+      }
+      selectedWeek = ws;
+      weekSelect.value = ws;
+      say('');
+      fillForm();
+      updateStatusLine();
+      return true;
+    }
+    weekSelect.addEventListener('change', () => selectWeek(weekSelect.value));
 
     // Every question on the check-in form, in the order it's asked, with the
     // exact label to show and how to pull + render that answer from a row.
@@ -164,26 +227,40 @@ import Layout from '../layouts/Layout.astro';
       `).join('');
     }
 
-    function weekCard(weekStart, entries, bothComplete, isCurrent) {
+    function earlierHtml(people) {
+      return [...people.values()].flatMap(p => p.earlier).map(entry => `
+        <details class="review-question">
+          <summary>Earlier entry from ${esc(profileMap[entry.submitted_by]?.display_name || 'Someone')} (${esc(new Date(entry.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))})</summary>
+          ${REVIEW_QUESTIONS.map(q => `<h3>${esc(q.label)}</h3>${q.render(entry)}`).join('')}
+        </details>
+      `).join('');
+    }
+
+    function weekCard(weekStart) {
+      const people = weeks.get(weekStart);
+      const entries = [...people.values()].map(p => p.latest);
+      const isCurrent = weekStart === nowWeekStart;
+      const iSubmitted = people.has(currentUserId);
       const div = document.createElement('div');
       div.className = `card review-card${isCurrent ? ' is-current' : ''}`;
 
-      if (bothComplete) {
+      if (isComplete(weekStart)) {
         div.innerHTML = `
-          <p class="eyebrow">${isCurrent ? "This week's review" : weekRangeLabel(weekStart)}</p>
-          ${isCurrent ? `<h2 style="margin-top:0.3rem;">Weekly review</h2>` : ''}
+          <p class="eyebrow">${isCurrent ? "This week's review" : esc(weekRangeLabel(weekStart))}</p>
+          ${isCurrent ? '<h2 style="margin-top:0.3rem;">Weekly review</h2>' : ''}
           <div class="review-header">
             ${reviewHeaderHtml(entries)}
           </div>
           ${reviewQuestionsHtml(entries)}
+          ${earlierHtml(people)}
         `;
       } else {
-        const submittedIds = new Set(entries.map(e => e.submitted_by));
-        const waitingOn = (profilesData || []).filter(p => !submittedIds.has(p.id));
-        const iSubmitted = submittedIds.has(currentUserId);
+        // Not everyone has answered this week yet: show who has, never what they wrote.
+        const waitingOn = (profilesData || []).filter(p => !people.has(p.id));
         const waitingNames = waitingOn.map(p => p.display_name).join(' and ') || 'the other person';
+        const doneNames = entries.map(e => profileMap[e.submitted_by]?.display_name || 'Someone').join(' and ');
         div.innerHTML = `
-          <p class="eyebrow">${weekRangeLabel(weekStart)}</p>
+          <p class="eyebrow">${esc(weekRangeLabel(weekStart))}</p>
           <div class="person-row" style="margin-top:0.5rem; flex-wrap:wrap; gap:0.75rem;">
             ${entries.map(e => `
               <span class="status-pill done">${avatarHtml(profileMap[e.submitted_by], 20)} ${esc(profileMap[e.submitted_by]?.display_name || 'Someone')}</span>
@@ -194,84 +271,92 @@ import Layout from '../layouts/Layout.astro';
           </div>
           <p class="waiting-note">
             ${iSubmitted
-              ? `Your answers are in. Once ${esc(waitingNames)} checks in, you'll both see the full review together.`
-              : `${esc(waitingNames)} checked in already. Submit yours above to unlock this week's review together.`}
+              ? `Your answers are in. Once ${esc(waitingNames)} answers this week, you'll both see the full review together.`
+              : `${esc(doneNames)} answered already. Answer this week to unlock the review for both of you.`}
           </p>
         `;
       }
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-small btn-secondary';
+      btn.style.marginTop = '0.75rem';
+      btn.textContent = iSubmitted ? 'Edit my answers' : 'Answer this week';
+      btn.addEventListener('click', () => {
+        if (selectWeek(weekStart)) form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      div.appendChild(btn);
       return div;
     }
 
-    function updateStatusLine(started, bothComplete) {
+    function updateStatusLine() {
       const el = document.getElementById('status-line');
-      if (bothComplete) {
-        el.textContent = "You've both checked in this week — see your weekly review below.";
-      } else if (started) {
-        el.textContent = "Waiting on the other check-in to unlock this week's review.";
+      const when = selectedWeek === nowWeekStart ? 'this week' : 'that week';
+      if (isComplete(selectedWeek)) {
+        el.textContent = `You've both checked in ${when}. See the review below.`;
+      } else if (myEntry(selectedWeek)) {
+        el.textContent = 'Your answers are saved. Waiting on the other check-in to unlock the review.';
+      } else if (weeks.get(selectedWeek)?.size) {
+        el.textContent = 'Waiting on your answers to unlock the review.';
       } else {
         el.textContent = '';
       }
     }
 
-    async function loadHistory() {
-      const { data } = await supabase
-        .from('checkins')
-        .select('*')
-        .order('week_start', { ascending: false })
-        .order('created_at', { ascending: true });
+    function renderHistory() {
       const el = document.getElementById('history');
       el.innerHTML = '';
-
-      // Group by week, keeping only the latest row per person within that week
-      // (defensive in case any duplicate submissions exist from before this feature).
-      const weeks = new Map();
-      (data || []).forEach(c => {
-        if (!weeks.has(c.week_start)) weeks.set(c.week_start, new Map());
-        weeks.get(c.week_start).set(c.submitted_by, c);
-      });
-
-      const weekStarts = Array.from(weeks.keys()).sort((a, b) => b.localeCompare(a));
-
-      if (!weekStarts.length) {
+      const keys = [...weeks.keys()].sort((a, b) => b.localeCompare(a));
+      if (!keys.length) {
         el.innerHTML = '<p style="color:var(--ink-soft);">No check-ins yet. Be the first to start this week\'s conversation.</p>';
-        updateStatusLine(false, false);
         return;
       }
-
-      weekStarts.forEach(ws => {
-        const entriesMap = weeks.get(ws);
-        const entries = Array.from(entriesMap.values());
-        const bothComplete = totalPeople > 0 && entriesMap.size >= totalPeople;
-        el.appendChild(weekCard(ws, entries, bothComplete, ws === nowWeekStart));
-      });
-
-      const currentEntries = weeks.get(nowWeekStart);
-      const currentCount = currentEntries ? currentEntries.size : 0;
-      updateStatusLine(currentCount > 0, totalPeople > 0 && currentCount >= totalPeople);
+      keys.forEach(ws => el.appendChild(weekCard(ws)));
     }
 
-    document.getElementById('checkin-form').addEventListener('submit', async (e) => {
+    function renderAll() {
+      renderWeekOptions();
+      renderHistory();
+      updateStatusLine();
+    }
+
+    form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const payload = {
-        submitted_by: currentUserId,
-        week_start: nowWeekStart,
-        gratitude_1: document.getElementById('gratitude-1').value.trim(),
-        gratitude_2: document.getElementById('gratitude-2').value.trim(),
-        gratitude_3: document.getElementById('gratitude-3').value.trim(),
-        walk_with_god: document.getElementById('walk').value,
-        relationship_note: document.getElementById('relationship').value,
-        prayer_needs: document.getElementById('needs').value,
-      };
-      if (myCurrentCheckin) {
-        await supabase.from('checkins').update(payload).eq('id', myCurrentCheckin.id);
-      } else {
-        await supabase.from('checkins').insert(payload);
+      submitBtn.disabled = true;
+      weekSelect.disabled = true;
+      say('Saving...');
+      const ws = selectedWeek;
+      const answers = {};
+      Object.entries(FIELDS).forEach(([id, col]) => {
+        const v = document.getElementById(id).value;
+        answers[col] = col.startsWith('gratitude') ? v.trim() : v;
+      });
+
+      let ok = false;
+      // Re-read first, so an answer saved from another phone or tab is updated rather than duplicated.
+      if (await fetchWeeks()) {
+        const mine = myEntry(ws);
+        const res = mine
+          ? await supabase.from('checkins').update(answers).eq('id', mine.id).eq('submitted_by', currentUserId).select('id')
+          : await supabase.from('checkins').insert({ ...answers, submitted_by: currentUserId, week_start: ws }).select('id');
+        ok = !res.error && (res.data || []).length === 1;
       }
-      await loadForm();
-      await loadHistory();
+
+      submitBtn.disabled = false;
+      weekSelect.disabled = false;
+      if (!ok) { say('Could not save. Your text is still here, so please try again.', 'error'); return; }
+      await fetchWeeks();
+      fillForm();
+      renderAll();
+      say('Saved.', 'ok');
     });
 
-    await loadForm();
-    await loadHistory();
+    if (await fetchWeeks()) {
+      renderAll();
+      fillForm();
+    } else {
+      submitBtn.disabled = true;
+      say('Could not load your check-ins. Please refresh the page.', 'error');
+    }
   </script>
 </Layout>
