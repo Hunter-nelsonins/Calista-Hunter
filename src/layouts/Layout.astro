@@ -7,6 +7,9 @@ const { title = 'Walk Together' } = Astro.props;
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{title}</title>
+    <!-- Web fonts load on the side, so a slow font service never leaves the page blank -->
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Karla:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap" media="print" onload="this.media='all'" />
   </head>
   <body>
     <div id="local-banner" class="local-banner" style="display:none;">LOCAL TEST MODE &middot; fake data only &middot; not your real Walk Together</div>
@@ -14,7 +17,6 @@ const { title = 'Walk Together' } = Astro.props;
       <a class="brand" href="/">Walk Together</a>
       <a href="/devotionals">Devotionals</a>
       <a href="/timeline">Our Timeline</a>
-      <a href="/prayers">Prayers</a>
       <a href="/vision">Our Vision</a>
       <a href="/checkins">Check In</a>
       <a href="/admin" class="nav-admin">Admin</a>

@@ -132,6 +132,7 @@ export async function startServer({ port = 54321, stranger = false, quiet = fals
   const tableCols = async (tx, table) => {
     if (!colCache.has(table)) {
       const r = await tx.query(`select column_name from information_schema.columns where table_schema='public' and table_name=$1`, [table]);
+      if (!r.rows.length) return new Set();   // a signed-out request sees no columns; don't remember that
       colCache.set(table, new Set(r.rows.map(x => x.column_name)));
     }
     return colCache.get(table);

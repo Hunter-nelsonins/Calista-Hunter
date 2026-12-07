@@ -17,6 +17,7 @@ import Layout from '../layouts/Layout.astro';
     import { buildProfileMap, avatarHtml } from '../lib/avatars.js';
     import { getDayPhotoUrl, listAllAlbumPhotos } from '../lib/dayPhotos.js';
     import { parseScriptureRef } from '../lib/bible.js';
+    import { activeWeeks, isCurrentFormat, discussionQuestions, answeredOriginalQuestion } from '../lib/devotional.js';
 
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) window.location.href = '/login';
@@ -41,7 +42,7 @@ import Layout from '../layouts/Layout.astro';
     const answers = answersRes.data || [];
     const profilesData = profilesRes.data || [];
     const profileMap = await buildProfileMap(profilesData);
-    const weekNumber = new Map(weeks.map((w, i) => [w.id, i + 1]));
+    const weekNumber = new Map(activeWeeks(weeks).map((w, i) => [w.id, i + 1]));
     const weekById = new Map(weeks.map(w => [w.id, w]));
 
     // Build entries.
@@ -69,17 +70,24 @@ import Layout from '../layouts/Layout.astro';
       const photoUrl = day.photo_url ? await getDayPhotoUrl(day.photo_url) : null;
       const albumPhotos = albumByDay.get(day.id) || [];
       const albumUrls = await Promise.all(albumPhotos.map(p => getDayPhotoUrl(p.storage_path)));
+      // Answers are always shown with the question(s) they were written for.
+      const current = isCurrentFormat(day);
+      const allOriginal = !current || e.answers.every(a => answeredOriginalQuestion(day, a));
+      const questionHtml = allOriginal
+        ? `<p class="tl-q">${esc(day.daily_question)}</p>`
+        : `<ol class="discussion-list tl-q">${discussionQuestions(day).map(q => `<li>${esc(q)}</li>`).join('')}</ol>`;
       const albumHtml = albumPhotos.length ? `<div class="tl-album">${albumPhotos.map((p, i) => albumUrls[i] ? `<a href="${albumUrls[i]}" target="_blank" rel="noopener"><img src="${albumUrls[i]}" alt="Photo added by ${esc(profileMap[p.uploaded_by]?.display_name || 'someone')}" loading="lazy" /></a>` : '').join('')}</div>` : '';
       const label = e.kind === 'complete'
         ? `${esc(fmt(e.when))}`
         : `${e.when ? esc(fmt(e.when)) : 'Date unknown'} &middot; <span class="badge">Photo memory</span>`;
       const ordered = profilesData.map(p => e.answers.find(a => a.user_id === p.id)).filter(Boolean);
       const answerCols = e.kind === 'complete' ? `
-        <p class="tl-q">${esc(day.daily_question)}</p>
+        ${questionHtml}
         <div class="review-columns" style="margin-top:0.6rem;">
           ${ordered.map(a => `
             <div class="review-person">
               <div class="review-person-head">${avatarHtml(profileMap[a.user_id], 28)}<div class="review-answer-name" style="margin:0;">${esc(profileMap[a.user_id]?.display_name || 'Someone')}</div></div>
+              ${!allOriginal && answeredOriginalQuestion(day, a) ? `<p class="answer-context">Written for the original question: &ldquo;${esc(day.daily_question)}&rdquo;</p>` : ''}
               <p class="answer-text">${esc(a.answer_text)}${a.edited_at ? `<span class="edited-tag">edited</span>` : ''}</p>
             </div>`).join('')}
         </div>` : '';
@@ -87,7 +95,7 @@ import Layout from '../layouts/Layout.astro';
         <article class="tl-entry ${e.kind === 'photo' ? 'is-photo-only' : ''}">
           <div class="card">
             <p class="eyebrow">${label}</p>
-            <p class="week-meta">Week ${weekNumber.get(day.devotional_id) || '?'} &middot; Day ${esc(day.day_number)}${week ? ' &middot; ' + esc(week.title) : ''}</p>
+            <p class="week-meta">${week?.archived_at ? 'Earlier week' : 'Week ' + (weekNumber.get(day.devotional_id) || '?')} &middot; Day ${esc(day.day_number)}${week ? ' &middot; ' + esc(week.title) : ''}</p>
             <h2>${esc(day.title)}</h2>
             ${ref ? `<p class="scripture-ref" style="margin:0.2rem 0 0;">${esc(ref)}</p>` : ''}
             ${photoUrl ? `<img class="tl-photo" src="${photoUrl}" alt="Our photo from ${esc(day.title)}" loading="lazy" />` : ''}
@@ -105,7 +113,7 @@ import Layout from '../layouts/Layout.astro';
         root.innerHTML = `
           <div class="empty-state" style="margin-top:2rem;">
             <p style="margin:0 0 0.4rem; font-family:var(--font-display); font-size:1.2rem; color:var(--ink);">Your timeline is just beginning.</p>
-            <p style="margin:0;">Each day you both answer the Talk Together question will appear here, along with the photos you add.${answersAvailable ? '' : ' (Shared answers are not available yet.)'}</p>
+            <p style="margin:0;">Each day you both answer the Discussion Together questions will appear here, along with the photos you add.${answersAvailable ? '' : ' (Shared answers are not available yet.)'}</p>
           </div>`;
         document.getElementById('tl-controls').style.display = 'none';
         return;

@@ -6,6 +6,7 @@ import Layout from '../../layouts/Layout.astro';
 
   <script type="module">
     import { supabase } from '../../lib/supabase.js';
+    import { findPlaceInWeek, loadProgressData } from '../../lib/progress.js';
 
     const id = window.location.pathname.split('/').filter(Boolean).pop();
 
@@ -26,14 +27,11 @@ import Layout from '../../layouts/Layout.astro';
       el.innerHTML = '<p>Not found. <a href="/devotionals">Back to devotionals</a></p>';
     } else {
       const totalDays = (days || []).length;
-      const devoWeekStartDate = new Date(devo.week_start + 'T00:00:00');
-      const now = new Date();
-      const hasStarted = totalDays > 0 && now >= devoWeekStartDate;
-      let startDay = 1;
-      if (hasStarted) {
-        const dayIndex = Math.floor((now - devoWeekStartDate) / 86400000) + 1;
-        startDay = Math.min(Math.max(dayIndex, 1), totalDays);
-      }
+      // Continue from what has been done in this week, whatever today's date is.
+      const progress = totalDays > 0 ? await loadProgressData(supabase) : null;
+      const place = progress ? findPlaceInWeek(devo, days, progress.answers, progress.albumPhotos) : null;
+      const hasStarted = !!place?.started;
+      const startDay = place?.dayNumber || 1;
 
       const daysHtml = (days || []).map(d => `
         <a class="road-step" style="display:block; text-decoration:none; color:inherit;" href="/devotionals/${id}/day/${d.day_number}">
@@ -45,6 +43,7 @@ import Layout from '../../layouts/Layout.astro';
       el.innerHTML = `
         <p class="eyebrow">${esc(devo.week_start)} &bull; ${esc(devo.passage_ref)}</p>
         <h1>${esc(devo.title)}</h1>
+        ${devo.archived_at ? '<p class="answer-context">This is an earlier week that is no longer part of the curriculum. It is kept here as a record.</p>' : ''}
         ${devo.theme ? `<p style="color:var(--ink-soft);">${esc(devo.theme)}</p>` : ''}
         ${totalDays > 0 ? `
           <a class="btn" style="margin:1.5rem 0 0.5rem;" href="/devotionals/${id}/day/${startDay}">${hasStarted ? `Continue to Day ${startDay}` : 'Begin Day 1'}</a>

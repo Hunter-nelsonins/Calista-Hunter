@@ -8,13 +8,15 @@ import Layout from '../../layouts/Layout.astro';
 
   <script type="module">
     import { supabase } from '../../lib/supabase.js';
+    import { activeWeeks } from '../../lib/devotional.js';
 
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) window.location.href = '/login';
 
     const { data } = await supabase.from('devotionals').select('*').order('week_start', { ascending: false });
     const list = document.getElementById('list');
-    (data || []).forEach(d => {
+    const weeks = activeWeeks(data);   // weeks removed from the curriculum are kept, but not listed
+    weeks.forEach(d => {
       const a = document.createElement('a');
       a.href = `/devotionals/${d.id}`;
       a.className = 'card';
@@ -25,7 +27,7 @@ import Layout from '../../layouts/Layout.astro';
       `;
       list.appendChild(a);
     });
-    if (!data || data.length === 0) {
+    if (!weeks.length) {
       list.innerHTML = '<p style="color:var(--ink-soft);">No devotionals added yet. Add rows to the devotionals table in Supabase to get started.</p>';
     }
   </script>

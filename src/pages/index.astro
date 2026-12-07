@@ -34,7 +34,6 @@ import Layout from '../layouts/Layout.astro';
       <div class="card" id="prayers-card">
         <div class="card-head">
           <p class="eyebrow">Active prayers</p>
-          <span class="badge" id="prayers-count" style="display:none;"></span>
         </div>
         <div id="prayers-body">Loading&hellip;</div>
       </div>
@@ -52,7 +51,9 @@ import Layout from '../layouts/Layout.astro';
     import { supabase } from '../lib/supabase.js';
     import { getVerseOfTheDay } from '../lib/bible.js';
     import { buildProfileMap, avatarHtml } from '../lib/avatars.js';
-    import { localDateStr, mondayOf, weekKey, addDays } from '../lib/week.js';
+    import { mondayOf, weekKey, addDays } from '../lib/week.js';
+    import { findPlace, loadProgressData } from '../lib/progress.js';
+    import { activePrayerRequests } from '../lib/prayerRequests.js';
 
     function esc(s) {
       const div = document.createElement('div');
@@ -60,22 +61,7 @@ import Layout from '../layouts/Layout.astro';
       return div.innerHTML;
     }
 
-    // Date-driven devotional selection: prefer the devotional whose 7-day
-    // week actually contains today; otherwise the most recent one that's
-    // already started; otherwise (we're before the very first devotional)
-    // the earliest upcoming one. Never just "the latest row added".
-    function pickCurrentDevotional(devotionals, todayStr) {
-      if (!devotionals || !devotionals.length) return null;
-      const sorted = [...devotionals].sort((a, b) => a.week_start.localeCompare(b.week_start));
-      const exact = sorted.find(d => {
-        const end = new Date(d.week_start + 'T00:00:00');
-        end.setDate(end.getDate() + 6);
-        return todayStr >= d.week_start && todayStr <= end.toISOString().slice(0, 10);
-      });
-      if (exact) return exact;
-      const mostRecentPast = [...sorted].reverse().find(d => d.week_start <= todayStr);
-      return mostRecentPast || sorted[0];
-    }
+    const shortDate = d => new Date(d + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) {
@@ -101,12 +87,13 @@ import Layout from '../layouts/Layout.astro';
         document.getElementById('verse-ref').textContent = verse.reference;
       });
 
-      const todayStr = localDateStr(now);
-      const [{ data: profiles }, { data: allDevotionals }] = await Promise.all([
+      const [{ data: profiles }, { data: allDevotionals }, progress] = await Promise.all([
         supabase.from('profiles').select('id, display_name, avatar_url'),
         supabase.from('devotionals').select('*'),
+        loadProgressData(supabase),
       ]);
-      const devo = pickCurrentDevotional(allDevotionals, todayStr);
+      // Where you left off, based on what has been done rather than on today's date.
+      const place = progress ? findPlace(allDevotionals || [], progress.days, progress.answers, progress.albumPhotos) : null;
       const profileMap = await buildProfileMap(profiles);
 
       // ---- The two of you ----
@@ -117,40 +104,25 @@ import Layout from '../layouts/Layout.astro';
       // ---- This week's devotional ----
       const devoBody = document.getElementById('devo-body');
       const devoProgress = document.getElementById('devo-progress');
-      if (devo) {
-        const { data: days } = await supabase
-          .from('devotional_days')
-          .select('day_number')
-          .eq('devotional_id', devo.id)
-          .order('day_number', { ascending: true });
-        const totalDays = (days || []).length;
-        const devoWeekStartDate = new Date(devo.week_start + 'T00:00:00');
-        const hasStarted = totalDays > 0 && now >= devoWeekStartDate;
-        let currentDay = 1;
-        if (hasStarted) {
-          const dayIndex = Math.floor((now - devoWeekStartDate) / 86400000) + 1;
-          currentDay = Math.min(Math.max(dayIndex, 1), totalDays);
-          devoProgress.textContent = `Day ${currentDay} of ${totalDays}`;
-          devoProgress.style.display = 'inline-block';
-        } else if (totalDays > 0) {
-          devoProgress.textContent = `Starts ${devoWeekStartDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
-          devoProgress.style.display = 'inline-block';
-        }
+      if (place) {
+        const devo = place.week;
+        const currentDay = place.dayNumber;
+        const totalDays = progress.days.filter(d => d.devotional_id === devo.id).length;
+        devoProgress.textContent = `Day ${currentDay} of ${totalDays}`;
+        devoProgress.style.display = 'inline-block';
         devoBody.innerHTML = `
           <p class="eyebrow" style="margin-top:0.5rem;">${esc(devo.week_start)}</p>
           <h2 style="margin-top:0.3rem;">${esc(devo.title)}</h2>
           <p class="devo-meta">${esc(devo.passage_ref)}${devo.theme ? ' &bull; ' + esc(devo.theme) : ''}</p>
           <div style="display:flex; gap:0.75rem; flex-wrap:wrap;">
-            ${totalDays > 0
-              ? `<a class="btn" href="/devotionals/${devo.id}/day/${currentDay}">${hasStarted ? `Continue Day ${currentDay}` : 'Begin Day 1'}</a>`
-              : ''}
+            <a class="btn" href="/devotionals/${devo.id}/day/${currentDay}">${place.started ? `Continue Day ${currentDay}` : 'Begin Day 1'}</a>
             <a class="btn btn-secondary" href="/devotionals/${devo.id}">View full week</a>
           </div>
         `;
       } else {
         devoBody.innerHTML = `
-          <p style="color:var(--ink-soft); margin-top:0.5rem;">No devotional has been added yet.</p>
-          <a class="btn" href="/devotionals">View past devotionals</a>
+          <p style="color:var(--ink-soft); margin-top:0.5rem;">${progress ? 'No devotional has been added yet.' : 'Your devotional could not be loaded. Please refresh the page.'}</p>
+          <a class="btn" href="/devotionals">View devotionals</a>
         `;
       }
 
@@ -189,35 +161,28 @@ import Layout from '../layouts/Layout.astro';
         `;
       }
 
-      // ---- Active prayers ----
+      // ---- Active prayers (from each person's latest weekly check-in) ----
       const prayersBody = document.getElementById('prayers-body');
-      const prayersCountBadge = document.getElementById('prayers-count');
-      const { data: activePrayers, count } = await supabase
-        .from('prayers')
-        .select('*', { count: 'exact' })
-        .eq('is_answered', false)
-        .order('created_at', { ascending: false })
-        .limit(3);
-      if (count) {
-        prayersCountBadge.textContent = count;
-        prayersCountBadge.style.display = 'inline-block';
-      }
-      if (activePrayers && activePrayers.length) {
+      const { data: allCheckins, error: prayersError } = await supabase
+        .from('checkins').select('submitted_by, week_start, prayer_needs, created_at');
+      if (prayersError) {
+        prayersBody.innerHTML = '<p style="color:var(--ink-soft);">Prayer requests could not be loaded. Please refresh the page.</p>';
+      } else {
         prayersBody.innerHTML = `
           <ul class="prayer-preview-list" style="list-style:none; padding-left:0;">
-            ${activePrayers.map(p => `
-              <li class="person-row" style="margin-bottom:0.6rem;">
-                ${avatarHtml(profileMap[p.added_by], 22)}
-                <span>${esc(p.content)}</span>
+            ${activePrayerRequests(allCheckins, profiles).map(({ person, week, request }) => `
+              <li class="person-row prayer-request">
+                ${avatarHtml(profileMap[person.id], 22)}
+                <div>
+                  <div class="prayer-who">${esc(person.display_name)}${week ? `<span class="card-meta"> &middot; week of ${esc(shortDate(week))}</span>` : ''}</div>
+                  ${request
+                    ? `<div class="prayer-text">${esc(request)}</div>`
+                    : `<div class="card-meta">${week ? 'No prayer request in this check-in.' : 'No check-in yet.'}</div>`}
+                </div>
               </li>
             `).join('')}
           </ul>
-          <a class="btn btn-secondary" href="/prayers">View all prayers</a>
-        `;
-      } else {
-        prayersBody.innerHTML = `
-          <p style="color:var(--ink-soft);">No active prayers right now.</p>
-          <a class="btn btn-secondary" href="/prayers">Add a prayer</a>
+          <a class="btn btn-secondary" href="/checkins">Update in check-in</a>
         `;
       }
 

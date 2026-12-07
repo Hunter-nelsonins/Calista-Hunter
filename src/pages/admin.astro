@@ -113,17 +113,21 @@ import Layout from '../layouts/Layout.astro';
           <label for="day-scripture">Scripture passage</label>
           <input type="text" id="day-scripture" placeholder="e.g. Luke 24:13-16" />
         </div>
-        <div class="form-row">
+        <div class="form-row" data-old-format>
           <label for="day-explanation">Simple explanation</label>
           <textarea id="day-explanation" rows="3"></textarea>
         </div>
-        <div class="form-row">
+        <div class="form-row" data-old-format>
           <label for="day-application">Daily application</label>
           <textarea id="day-application" rows="3"></textarea>
         </div>
-        <div class="form-row">
+        <div class="form-row" data-old-format>
           <label for="day-question">Daily question</label>
           <textarea id="day-question" rows="2" placeholder="Optional"></textarea>
+        </div>
+        <div class="form-row" id="day-discussion-row" style="display:none;">
+          <label for="day-discussion">Discussion Together questions (one per line, two or three)</label>
+          <textarea id="day-discussion" rows="4"></textarea>
         </div>
         <div id="day-new-fields" style="display:none; flex-direction:column; gap:1rem;">
           <p class="eyebrow" style="margin:0.5rem 0 0;">Optional extras (shown in addition to the sections above, never instead of them)</p>
@@ -131,7 +135,7 @@ import Layout from '../layouts/Layout.astro';
             <label for="day-main">Today's reading (the longer main passage, e.g. James 1:19-27)</label>
             <input type="text" id="day-main" placeholder="e.g. James 1:19-27" />
           </div>
-          <div class="form-row">
+          <div class="form-row" data-old-format>
             <label for="day-support">Supporting Scripture</label>
             <input type="text" id="day-support" placeholder="e.g. Proverbs 18:13" />
           </div>
@@ -143,12 +147,14 @@ import Layout from '../layouts/Layout.astro';
             <label for="day-expanded">What this means for us (blank line = new paragraph)</label>
             <textarea id="day-expanded" rows="8"></textarea>
           </div>
+          <div data-old-format>
           <div class="form-row" id="day-lookback-row" style="display:none;">
             <label for="day-lookback">Looking back together (evening reflection; start a line with "- " for a list)</label>
             <textarea id="day-lookback" rows="6"></textarea>
           </div>
+          </div>
           <div class="form-row" id="day-prompts-row" style="display:none;">
-            <label for="day-prompts">Take it to prayer (optional personal prompts; start a line with "- " for each)</label>
+            <label for="day-prompts">Apply to Prayer (optional personal prompts; start a line with "- " for each)</label>
             <textarea id="day-prompts" rows="4"></textarea>
           </div>
         </div>
@@ -167,6 +173,7 @@ import Layout from '../layouts/Layout.astro';
     import { buildProfileMap, avatarHtml, setAvatar } from '../lib/avatars.js';
     import { parseScriptureRef } from '../lib/bible.js';
     import { getMyAccount, invokeAdmin } from '../lib/account.js';
+    import { isCurrentFormat, understandingText, meaningText, discussionQuestions } from '../lib/devotional.js';
 
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) {
@@ -231,6 +238,11 @@ import Layout from '../layouts/Layout.astro';
         ['day-main-row', 'day-lookback-row', 'day-prompts-row'].forEach(i => { document.getElementById(i).style.display = hasEveningFields ? 'flex' : 'none'; });
       }
 
+      // The current daily format (Discussion Together) exists once its database update has been applied.
+      const hasDiscussion = !(await supabase.from('devotional_days').select('discussion_questions').limit(1)).error;
+      let editingDay = null;
+      let currentForm = false;
+
       let weeks = [];
       let currentDays = [];
       let selectedWeekId = null;
@@ -284,7 +296,7 @@ import Layout from '../layouts/Layout.astro';
         div.innerHTML = `
           <div>
             <div class="eyebrow">${esc(w.week_start)} &bull; ${esc(w.passage_ref)}</div>
-            <h3 style="margin:0.25rem 0; font-size:1.05rem;">${esc(w.title)}</h3>
+            <h3 style="margin:0.25rem 0; font-size:1.05rem;">${esc(w.title)}${w.archived_at ? ' <span class="badge">Archived</span>' : ''}</h3>
             ${w.theme ? `<p class="card-meta" style="margin:0;">${esc(w.theme)}</p>` : ''}
           </div>
           <div class="admin-row-actions">
@@ -362,6 +374,16 @@ import Layout from '../layouts/Layout.astro';
           document.getElementById('day-lookback').value = day?.looking_back_text || '';
           document.getElementById('day-prompts').value = day?.prayer_prompts || '';
         }
+        // New days and converted days use the current format; older-layout days keep their own fields.
+        editingDay = day || null;
+        currentForm = hasDiscussion && (!day || isCurrentFormat(day));
+        document.querySelectorAll('[data-old-format]').forEach(n => { n.style.display = currentForm ? 'none' : ''; });
+        document.getElementById('day-discussion-row').style.display = currentForm ? 'flex' : 'none';
+        if (currentForm) {
+          document.getElementById('day-discussion').value = day?.discussion_questions || '';
+          document.getElementById('day-understanding').value = understandingText(day);
+          document.getElementById('day-expanded').value = meaningText(day);
+        }
         dayFormPanel.style.display = 'flex';
         dayFormPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
@@ -395,7 +417,21 @@ import Layout from '../layouts/Layout.astro';
           payload.looking_back_text = document.getElementById('day-lookback').value.trim() || null;
           payload.prayer_prompts = document.getElementById('day-prompts').value.trim() || null;
         }
-        if (!payload.day_number || !payload.title || !payload.simple_explanation || !payload.daily_application) {
+        if (currentForm) {
+          const questions = discussionQuestions({ discussion_questions: document.getElementById('day-discussion').value });
+          if (!payload.day_number || !payload.title || questions.length < 2 || questions.length > 3) {
+            alert('Day number, title, and two or three discussion questions are required.');
+            return;
+          }
+          // the original fields of an existing day are left exactly as they are
+          ['simple_explanation', 'daily_application', 'daily_question', 'supporting_scripture_ref', 'looking_back_text'].forEach(k => delete payload[k]);
+          payload.discussion_questions = questions.join('\n');
+          // edits go to the shortened text when the day has one, so the original stays preserved
+          for (const [brief, full] of [['understanding_brief', 'understanding_text'], ['meaning_brief', 'expanded_reflection']]) {
+            if (editingDay?.[brief]) { payload[brief] = payload[full]; delete payload[full]; }
+          }
+          if (!editingDay) Object.assign(payload, { simple_explanation: '', daily_application: '', daily_question: questions[0] });
+        } else if (!payload.day_number || !payload.title || !payload.simple_explanation || !payload.daily_application) {
           alert('Day number, title, simple explanation, and daily application are required.');
           return;
         }

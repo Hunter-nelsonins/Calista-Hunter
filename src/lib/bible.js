@@ -7,6 +7,24 @@ const VERSE_POOL = [
   'Ephesians 5:25', 'Proverbs 3:5-6',
 ];
 
+// The Bible service is outside our control, so every request is given a time limit and never throws.
+export const BIBLE_TIMEOUT_MS = 5000;
+
+async function fetchBible(reference) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), BIBLE_TIMEOUT_MS);
+  try {
+    const res = await fetch(`https://bible-api.com/${encodeURIComponent(reference)}?translation=web`, { signal: controller.signal });
+    if (!res.ok) return null;
+    const data = await res.json();       // the time limit also covers a reply that stalls halfway
+    return typeof data?.text === 'string' && data.text.trim() ? data : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Deterministic pick so it changes daily but is the same for both of you on the same day
 function pickForToday(pool) {
   const day = Math.floor(Date.now() / 86400000);
@@ -15,11 +33,10 @@ function pickForToday(pool) {
 
 export async function getVerseOfTheDay() {
   const ref = pickForToday(VERSE_POOL);
-  const res = await fetch(`https://bible-api.com/${encodeURIComponent(ref)}?translation=web`);
-  if (!res.ok) {
+  const data = await fetchBible(ref);
+  if (!data) {
     return { reference: ref, text: 'Could not load verse text right now.' };
   }
-  const data = await res.json();
   return { reference: data.reference, text: data.text.trim() };
 }
 
@@ -53,19 +70,14 @@ export async function getPassage(rawRef) {
   if (!reference) return null;
   const cached = cacheGet(reference);
   if (cached) return cached;
-  try {
-    const res = await fetch(`https://bible-api.com/${encodeURIComponent(reference)}?translation=web`);
-    if (!res.ok) return null;
-    const data = await res.json();
-    const result = {
-      reference: data.reference,
-      text: data.text.trim(),
-      // verse-by-verse, so longer readings can show verse numbers
-      verses: Array.isArray(data.verses) ? data.verses.map(v => ({ n: v.verse, t: String(v.text || '').trim() })) : [],
-    };
-    cacheSet(reference, result);
-    return result;
-  } catch {
-    return null;
-  }
+  const data = await fetchBible(reference);
+  if (!data) return null;
+  const result = {
+    reference: data.reference,
+    text: data.text.trim(),
+    // verse-by-verse, so longer readings can show verse numbers
+    verses: Array.isArray(data.verses) ? data.verses.map(v => ({ n: v.verse, t: String(v.text || '').trim() })) : [],
+  };
+  cacheSet(reference, result);
+  return result;
 }

@@ -9,6 +9,7 @@ import Layout from '../../../../layouts/Layout.astro';
     import { buildProfileMap, avatarHtml } from '../../../../lib/avatars.js';
     import { getDayPhotoUrl, setDayPhoto, removeDayPhoto, saveDayMemory, listAlbumPhotos, addAlbumPhotos, hideAlbumPhoto, MAX_PHOTOS_PER_BATCH } from '../../../../lib/dayPhotos.js';
     import { getPassage, parseScriptureRef } from '../../../../lib/bible.js';
+    import { isCurrentFormat, discussionQuestions, understandingText, meaningText, answeredOriginalQuestion } from '../../../../lib/devotional.js';
     import { loadDayAnswers, saveDraft, submitAnswer, editSubmitted, readLocalDraft, writeLocalDraft, clearLocalDraft } from '../../../../lib/answers.js';
 
     const parts = window.location.pathname.split('/').filter(Boolean);
@@ -71,97 +72,71 @@ import Layout from '../../../../layouts/Layout.astro';
       const nextDay = idx < days.length - 1 ? days[idx + 1].day_number : null;
       // The new optional columns exist only once the additive database update has been applied.
       const hasNewColumns = 'understanding_text' in day;
+      // Current layout (shorter readings + Discussion Together) vs the original layout (archived or unconverted days)
+      const current = isCurrentFormat(day);
+      const questions = discussionQuestions(day);
 
-      // scripture_ref may hold extra text (a quoted verse, "(KJV)", "Day 2:"). Look up only the
-      // clean reference; if the Bible API is unreachable, fall back to the text that was saved.
+      // scripture_ref may hold extra text (a quoted verse, "(KJV)", "Day 2:"). Only the clean
+      // reference is looked up. Bible text comes from an outside service, so the page is drawn first
+      // and the text is filled in afterwards (see loadBibleText below).
       const parsedRef = parseScriptureRef(day.scripture_ref);
-      let scriptureText = null;
-      let scriptureIsFallback = false;
-      let scriptureShownRef = parsedRef.reference;
-      if (parsedRef.reference) {
-        try {
-          const passage = await getPassage(day.scripture_ref);
-          if (passage?.text) {
-            scriptureText = passage.text;
-            scriptureShownRef = passage.reference || parsedRef.reference;
-          }
-        } catch (err) {
-          scriptureText = null;
-        }
-        if (!scriptureText && parsedRef.quote) {
-          scriptureText = parsedRef.quote;
-          scriptureIsFallback = true;
-        }
-      }
-
-      // Optional supporting passage (new)
-      let supportRef = '';
-      let supportText = null;
-      if (hasNewColumns && day.supporting_scripture_ref) {
-        supportRef = parseScriptureRef(day.supporting_scripture_ref).reference;
-        try {
-          const p = await getPassage(day.supporting_scripture_ref);
-          if (p?.text) { supportText = p.text; supportRef = p.reference || supportRef; }
-        } catch { /* reference alone is still shown */ }
-      }
-
-      // Longer main reading (new, optional)
-      let mainRef = '';
-      let mainVerses = [];
-      let mainText = null;
-      if (hasNewColumns && day.main_reading_ref) {
-        mainRef = parseScriptureRef(day.main_reading_ref).reference;
-        try {
-          const p = await getPassage(day.main_reading_ref);
-          if (p?.text) { mainText = p.text; mainRef = p.reference || mainRef; mainVerses = p.verses || []; }
-        } catch { /* reference alone is still shown */ }
-      }
-      const mainHtml = mainVerses.length
-        ? mainVerses.map(v => `<span class="vnum">${esc(v.n)}</span>${esc(v.t.replace(/\s*\n\s*/g, ' '))}`).join(' ')
-        : (mainText ? esc(mainText).replace(/\n/g, '<br />') : '');
+      // Optional supporting passage (original layout only) and longer main reading
+      const supportRef = !current && hasNewColumns && day.supporting_scripture_ref ? parseScriptureRef(day.supporting_scripture_ref).reference : '';
+      const mainRef = hasNewColumns && day.main_reading_ref ? parseScriptureRef(day.main_reading_ref).reference : '';
+      const loadingText = '<p class="card-meta" style="margin:0;">Loading Bible text&hellip;</p>';
+      // what is counted in the reading time; replaced by the live text once it arrives
+      const bibleWords = { scripture: parsedRef.quote || '', main: '', support: '' };
 
       // Rough reading time for the whole devotional (about 200 words a minute), shown only when expanded
       const hasExpanded = hasNewColumns && (day.understanding_text || day.expanded_reflection || day.looking_back_text || day.main_reading_ref);
-      const readMinutes = hasExpanded ? Math.max(3, Math.round((
-        wordCount(scriptureText) + wordCount(mainText) + wordCount(supportText) + wordCount(day.understanding_text) + wordCount(day.simple_explanation) +
+      const readMinutes = () => current ? Math.max(3, Math.round((
+        wordCount(bibleWords.scripture) + wordCount(bibleWords.main) + wordCount(understandingText(day)) + wordCount(meaningText(day)) + wordCount(day.discussion_questions) + wordCount(day.prayer_prompts)
+      ) / 200)) : hasExpanded ? Math.max(3, Math.round((
+        wordCount(bibleWords.scripture) + wordCount(bibleWords.main) + wordCount(bibleWords.support) + wordCount(day.understanding_text) + wordCount(day.simple_explanation) +
         wordCount(day.expanded_reflection) + wordCount(day.daily_application) + wordCount(day.looking_back_text) + wordCount(day.daily_question) + wordCount(day.prayer_prompts)
       ) / 200)) : 0;
 
       const nextHref = nextDay ? `/devotionals/${id}/day/${nextDay}` : `/devotionals/${id}#discussion`;
 
-      el.innerHTML = `
-        <div class="rt-bar">
-          <button type="button" id="rt-exit" class="btn-small btn-secondary">&larr; Back to normal view</button>
-          <span class="card-meta" style="margin:0;">Read Together &bull; Day ${idx + 1} of ${days.length}</span>
-        </div>
+      const photoCard = `
+        <div class="card hide-rt" style="margin:1.5rem 0;" id="photo-card">
+          <p class="eyebrow" style="margin-bottom:0.75rem;">Our photo from today (optional)</p>
+          <div id="day-photo-body">Loading&hellip;</div>
+        </div>`;
 
-        <p class="eyebrow">${esc(devo.title)} &bull; ${esc(devo.passage_ref)}</p>
-        <p class="badge" style="margin:0.75rem 0 1.25rem; display:inline-block;">Day ${idx + 1} of ${days.length}</p>
-        <h1>${esc(day.title)}</h1>
-        <div class="hide-rt" style="margin:0 0 0.5rem;"><button type="button" id="rt-enter" class="btn-small btn-secondary">Read Together mode</button>${readMinutes ? `<span class="read-time">About ${readMinutes} min read</span>` : ''}</div>
-
-        ${parsedRef.reference ? `
-          <div class="scripture-card">
-            <p class="eyebrow">Scripture</p>
-            <p class="scripture-ref">${esc(scriptureShownRef)}</p>
-            ${scriptureText ? `<p class="scripture-text">${esc(scriptureText)}</p>` : ''}
-            ${scriptureIsFallback ? `<p class="card-meta" style="margin:0.75rem 0 0;">Saved text shown &mdash; live Bible text is unavailable right now.</p>` : ''}
+      const prayerBlock = (heading) => hasNewColumns && day.prayer_prompts ? `
+          <div class="prayer-soft">
+            <p class="eyebrow">${heading}</p>
+            <p class="soft-note">Optional, and just for you. Nothing to write, share, or confirm.</p>
+            ${paragraphs(day.prayer_prompts)}
           </div>
+        ` : '';
+
+      const currentSections = current ? `
+        ${understandingText(day) ? `
+          <p class="eyebrow section-label">Understanding the Bible</p>
+          <div class="prose">${paragraphs(understandingText(day))}</div>
         ` : ''}
 
-        ${mainRef ? `
-          <div class="reading-card">
-            <p class="eyebrow">Today's reading</p>
-            <p class="scripture-ref">${esc(mainRef)}</p>
-            ${mainHtml ? `<p class="reading-text">${mainHtml}</p>` : `<p class="card-meta" style="margin:0;">The Bible text could not be loaded just now. Open ${esc(mainRef)} in your own Bible, or refresh in a moment.</p>`}
-          </div>
+        ${meaningText(day) ? `
+          <p class="eyebrow section-label deeper-label">What this means for us</p>
+          <div class="prose">${paragraphs(meaningText(day))}</div>
         ` : ''}
 
+        <p class="eyebrow section-label">Discussion Together</p>
+        <ol class="discussion-list">${questions.map(q => `<li class="rt-text">${esc(q)}</li>`).join('')}</ol>
+        <div id="answers-panel" class="answer-panel"></div>
+        ${photoCard}
+
+        ${prayerBlock('Apply to Prayer')}
+      ` : '';
+
+      const originalSections = current ? '' : `
         ${supportRef ? `
           <div class="scripture-card is-supporting">
             <p class="eyebrow">Supporting Scripture</p>
-            <p class="scripture-ref">${esc(supportRef)}</p>
-            ${supportText ? `<p class="scripture-text">${esc(supportText)}</p>` : ''}
+            <p class="scripture-ref" id="support-ref">${esc(supportRef)}</p>
+            <div id="support-body">${loadingText}</div>
           </div>
         ` : ''}
 
@@ -194,18 +169,39 @@ import Layout from '../../../../layouts/Layout.astro';
           <div id="answers-panel" class="answer-panel"></div>
         ` : ''}
 
-        <div class="card hide-rt" style="margin:1.5rem 0;" id="photo-card">
-          <p class="eyebrow" style="margin-bottom:0.75rem;">Our photo from today</p>
-          <div id="day-photo-body">Loading&hellip;</div>
+        ${photoCard}
+
+        ${prayerBlock('Take it to prayer')}
+      `;
+
+      el.innerHTML = `
+        <div class="rt-bar">
+          <button type="button" id="rt-exit" class="btn-small btn-secondary">&larr; Back to normal view</button>
+          <span class="card-meta" style="margin:0;">Read Together &bull; Day ${idx + 1} of ${days.length}</span>
         </div>
 
-        ${hasNewColumns && day.prayer_prompts ? `
-          <div class="prayer-soft">
-            <p class="eyebrow">Take it to prayer</p>
-            <p class="soft-note">Optional, and just for you. Nothing to write, share, or confirm.</p>
-            ${paragraphs(day.prayer_prompts)}
+        <p class="eyebrow">${esc(devo.title)} &bull; ${esc(devo.passage_ref)}</p>
+        <p class="badge" style="margin:0.75rem 0 1.25rem; display:inline-block;">Day ${idx + 1} of ${days.length}</p>
+        <h1>${esc(day.title)}</h1>
+        <div class="hide-rt" style="margin:0 0 0.5rem;"><button type="button" id="rt-enter" class="btn-small btn-secondary">Read Together mode</button>${readMinutes() ? `<span class="read-time" id="read-time">About ${readMinutes()} min read</span>` : ''}</div>
+
+        ${parsedRef.reference ? `
+          <div class="scripture-card">
+            <p class="eyebrow">Scripture</p>
+            <p class="scripture-ref" id="scripture-ref">${esc(parsedRef.reference)}</p>
+            <div id="scripture-body" aria-live="polite">${loadingText}</div>
           </div>
         ` : ''}
+
+        ${mainRef ? `
+          <div class="reading-card">
+            <p class="eyebrow">Today's reading</p>
+            <p class="scripture-ref" id="reading-ref">${esc(mainRef)}</p>
+            <div id="reading-body" aria-live="polite">${loadingText}</div>
+          </div>
+        ` : ''}
+
+        ${current ? currentSections : originalSections}
 
         <div class="rt-only" style="margin:1.5rem 0;">
           <button type="button" id="rt-done" class="btn">Done reading &mdash; back to answers &amp; photo</button>
@@ -221,6 +217,44 @@ import Layout from '../../../../layouts/Layout.astro';
         </div>
         <p class="hide-rt" style="margin-top:1.5rem;"><a href="/devotionals/${id}">&larr; Back to week overview</a></p>
       `;
+
+      // Each passage fills in on its own; nothing else on the page waits for it. getPassage gives up
+      // after a few seconds, and then the text saved with the day is shown instead.
+      loadBibleText();
+      function loadBibleText() {
+        const show = (bodyId, html) => { const box = document.getElementById(bodyId); if (box) box.innerHTML = html; };
+        const showRef = (refId, ref) => { const line = document.getElementById(refId); if (line && ref) line.textContent = ref; };
+        const counted = (key, text) => { bibleWords[key] = text; const t = document.getElementById('read-time'); if (t) t.textContent = `About ${readMinutes()} min read`; };
+
+        if (parsedRef.reference) getPassage(day.scripture_ref).then(p => {
+          if (p) {
+            showRef('scripture-ref', p.reference);
+            show('scripture-body', `<p class="scripture-text">${esc(p.text)}</p>`);
+            counted('scripture', p.text);
+          } else {
+            show('scripture-body', parsedRef.quote
+              ? `<p class="scripture-text">${esc(parsedRef.quote)}</p><p class="card-meta" style="margin:0.75rem 0 0;">Saved text shown &mdash; live Bible text is unavailable right now.</p>`
+              : `<p class="card-meta" style="margin:0;">The Bible text could not be loaded just now. Open ${esc(parsedRef.reference)} in your own Bible, or refresh in a moment.</p>`);
+          }
+        });
+
+        if (mainRef) getPassage(day.main_reading_ref).then(p => {
+          if (!p) { show('reading-body', `<p class="card-meta" style="margin:0;">The Bible text could not be loaded just now. Open ${esc(mainRef)} in your own Bible, or refresh in a moment.</p>`); return; }
+          showRef('reading-ref', p.reference);
+          const html = p.verses?.length
+            ? p.verses.map(v => `<span class="vnum">${esc(v.n)}</span>${esc(v.t.replace(/\s*\n\s*/g, ' '))}`).join(' ')
+            : esc(p.text).replace(/\n/g, '<br />');
+          show('reading-body', `<p class="reading-text">${html}</p>`);
+          counted('main', p.text);
+        });
+
+        if (supportRef) getPassage(day.supporting_scripture_ref).then(p => {
+          if (!p) { show('support-body', ''); return; }   // the reference alone is still shown
+          showRef('support-ref', p.reference);
+          show('support-body', `<p class="scripture-text">${esc(p.text)}</p>`);
+          counted('support', p.text);
+        });
+      }
 
       document.getElementById('rt-enter').addEventListener('click', () => setReadTogether(true));
       document.getElementById('rt-exit').addEventListener('click', () => setReadTogether(false));
@@ -239,7 +273,7 @@ import Layout from '../../../../layouts/Layout.astro';
       const partnerName = partner?.display_name || 'your partner';
 
       // ---------------- Private answers ----------------
-      if (day.daily_question) await initAnswers();
+      if (current || day.daily_question) await initAnswers();
 
       async function initAnswers() {
         const panel = document.getElementById('answers-panel');
@@ -254,6 +288,7 @@ import Layout from '../../../../layouts/Layout.astro';
         const answerBlock = (row) => `
           <div class="review-person">
             ${personHead(row.user_id)}
+            ${answeredOriginalQuestion(day, row) ? `<p class="answer-context">Written for the original question: &ldquo;${esc(day.daily_question)}&rdquo;</p>` : ''}
             <p class="answer-text rt-text">${esc(row.answer_text)}${row.edited_at ? `<span class="edited-tag">edited ${esc(fmtDate(row.edited_at))}</span>` : ''}</p>
           </div>`;
 
@@ -279,6 +314,8 @@ import Layout from '../../../../layouts/Layout.astro';
           if (!isEdit && local?.text && local.text !== initial && (!mine || local.savedAt > new Date(mine.updated_at).getTime())) { initial = local.text; restored = true; }
           panel.innerHTML = `
             <label for="answer-input" class="eyebrow" style="display:block; margin-bottom:0.4rem;">${isEdit ? 'Edit your answer' : 'Your private answer'}</label>
+            ${current ? '<p class="card-meta" style="margin:0 0 0.5rem;">One space for today&rsquo;s questions. Answer as many as you like.</p>' : ''}
+            ${mine && answeredOriginalQuestion(day, mine) ? `<p class="answer-context">${isEdit ? 'You first wrote this for' : 'You started this draft for the earlier question'}: &ldquo;${esc(day.daily_question)}&rdquo;</p>` : ''}
             <textarea id="answer-input" maxlength="20000" placeholder="Write your answer here&hellip;">${esc(initial)}</textarea>
             <div class="answer-actions">
               ${isEdit
